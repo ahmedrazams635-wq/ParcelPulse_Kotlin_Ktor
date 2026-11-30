@@ -1,0 +1,116 @@
+# Local/dev stack: Mongo + Redis + Kafka (KRaft, no separate Zookeeper) + the ParcelPulse API.
+#
+# Honesty disclosure (per the Phase 9/10 brief): written against the project's actual settings
+# (application.conf / .env.example) and believed correct, but NOT run in this sandbox — there is
+# no Docker daemon reachable here. Run `docker compose up --build` yourself (see
+# docs/deployment.md) to get a real result.
+#
+# No secrets are hardcoded: every credential-shaped value is read from a .env file (copy
+# .env.example to .env first) via the ${VAR} / ${VAR:-default} syntax below. Defaults given here
+# are non-secret local-dev conveniences (e.g. a fixed Mongo port), never a real password.
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  kafka:
+    image: bitnami/kafka:3.8
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+    environment:
+      # Single-node KRaft mode — no separate Zookeeper service needed.
+      KAFKA_CFG_NODE_ID: "0"
+      KAFKA_CFG_PROCESS_ROLES: "controller,broker"
+      KAFKA_CFG_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: "0@kafka:9093"
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    volumes:
+      - kafka_data:/bitnami/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+      start_period: 20s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      KTOR_DEVELOPMENT: "${KTOR_DEVELOPMENT:-false}"
+
+      MONGO_CONNECTION_STRING: "mongodb://mongo:27017"
+      MONGO_DATABASE_NAME: "${MONGO_DATABASE_NAME:-parcelpulse}"
+
+      JWT_SECRET: "${JWT_SECRET}"
+      JWT_ISSUER: "${JWT_ISSUER:-parcelpulse}"
+      JWT_AUDIENCE: "${JWT_AUDIENCE:-parcelpulse-clients}"
+      JWT_REALM: "${JWT_REALM:-ParcelPulse API}"
+      JWT_ACCESS_EXPIRY_MINUTES: "${JWT_ACCESS_EXPIRY_MINUTES:-15}"
+      JWT_REFRESH_EXPIRY_DAYS: "${JWT_REFRESH_EXPIRY_DAYS:-30}"
+
+      KAFKA_ENABLED: "${KAFKA_ENABLED:-true}"
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-parcelpulse.shipment-events}"
+      KAFKA_CONSUMER_GROUP_ID: "${KAFKA_CONSUMER_GROUP_ID:-parcelpulse-notifications}"
+      KAFKA_OUTBOX_POLL_INTERVAL_MILLIS: "${KAFKA_OUTBOX_POLL_INTERVAL_MILLIS:-2000}"
+      KAFKA_OUTBOX_BATCH_SIZE: "${KAFKA_OUTBOX_BATCH_SIZE:-50}"
+
+      REDIS_ENABLED: "${REDIS_ENABLED:-true}"
+      REDIS_URL: "redis://redis:6379"
+      REDIS_SHIPMENT_CACHE_TTL_SECONDS: "${REDIS_SHIPMENT_CACHE_TTL_SECONDS:-60}"
+
+      RATE_LIMIT_LOGIN_FAIL_CLOSED: "${RATE_LIMIT_LOGIN_FAIL_CLOSED:-true}"
+      RATE_LIMIT_PASSWORD_RESET_FAIL_CLOSED: "${RATE_LIMIT_PASSWORD_RESET_FAIL_CLOSED:-true}"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  mongo_data:
+  redis_data:
+  kafka_data:

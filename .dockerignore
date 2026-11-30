@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+*.env
+build
+.gradle
+.kotlin
+*.log
+docs
+*.md
+!README.md
+.github
+*.zip
+.idea
+*.iml
+out
